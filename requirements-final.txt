@@ -1,0 +1,16 @@
+# MathRAG 最终链路（59_chat_final.py）完整依赖
+# 基础依赖
+-r requirements.txt
+
+# 神经检索 / 精排
+torch>=2.0
+transformers>=4.40
+safetensors>=0.4
+sentence-transformers>=2.6
+
+# 最终 29 维 GBDT 训练与推理
+lightgbm>=4.0
+
+# 真实 LLM 回答（dry-run 不需要）
+openai>=1.30
+httpx>=0.27

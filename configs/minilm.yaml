@@ -1,0 +1,95 @@
+seed: 42
+
+paths:
+  raw: data/raw
+  processed: data/processed
+  results: diagnosis_out/minilm_results
+  logs: logs
+
+dataset:
+  name: mse
+
+  mse:
+    dir: mse
+    splits: [train, val, test]
+    query_split: test
+    dev_split: val
+    columns:
+      title: [title]
+      question: [question_body, question]
+      answer: [answer_body, answer]
+      tags: [tags]
+      accepted: [accepted, is_accepted]
+    doc_field: answer
+    include_title: false
+    max_docs: 300000
+    max_query: 2000
+    max_dev_query: 2000
+    min_chars: 60
+    max_chars: 4000
+
+  proofwiki:
+    dir: proofwiki
+    max_query: 1000
+    max_chars: 4000
+
+concepts:
+  min_tag_count: 15
+  max_concepts: 500
+  text_confidence: 0.6
+
+graph:
+  min_cooccur: 5
+  top_k: 20
+  pmi_smooth: 1.0
+  max_concepts_per_doc: 10
+
+index:
+  bm25:
+    k1: 1.2
+    b: 0.75
+    max_features: 200000
+    min_df: 3
+  dense:
+    backend: minilm          # MiniLM 句向量（scripts/23_dense_minilm.py 生成）
+    dim: 384
+    model: sentence-transformers/all-MiniLM-L6-v2
+    batch_size: 64
+    max_features: 200000
+    min_df: 3
+    max_length: 256
+
+retrieve:
+  depth: 4000
+  bm25_file: bm25.pkl
+  ks: [10, 100]
+  fusion: weighted
+  rrf_k: 60
+  weights:
+    bm25: 1.0
+    dense: 1.0
+    concept: 0.3
+  graph_expand:
+    hops: 1
+    budget: 0.1
+    top_neighbors: 5
+    same_community: true
+
+rerank:
+  pool: 1500
+  pool_mode: rrf
+  pool_rrf_k: 60
+  pool_rrf_weights:
+    bm25: 0.5
+    dense: 0.5             # MiniLM 通道在池里给非零权重
+    concept: 1.0
+  neg_per_query: 300
+
+rag:
+  base_url: https://models.sjtu.edu.cn/api/v1
+  model: deepseek-chat
+  api_key_env: DEEPSEEK_API_KEY
+  top_n: 5
+  max_context_chars: 6000
+  temperature: 0.2
+  max_queries: 50

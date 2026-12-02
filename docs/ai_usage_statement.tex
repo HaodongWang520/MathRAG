@@ -1,0 +1,600 @@
+% !TeX program = xelatex
+% -----------------------------------------------------------------------------
+%  MathRAG 课程项目 —— AI 使用说明报告
+%  编译：xelatex ai_usage_statement.tex  （跑两遍，目录/引用才稳定）
+%  本机（Windows）用 ctexart 默认 fontset=windows（SimSun/SimHei）；
+%  若在 Linux/macOS 上编译，把首行改成 \documentclass[UTF8,11pt,fontset=fandol]{ctexart}
+%  若报 "Font ... not found"，改用 fontset=fandol 或 fontset=ubuntu，不要手动 \setCJKmainfont。
+% -----------------------------------------------------------------------------
+\documentclass[UTF8,11pt,a4paper]{ctexart}
+
+\usepackage[margin=2.4cm]{geometry}
+\usepackage{amsmath,amssymb}
+\usepackage{booktabs}
+\usepackage{tabularx}
+\usepackage{array}
+\usepackage{enumitem}
+\usepackage{xcolor}
+\usepackage{url}
+\usepackage{fancyhdr}
+\usepackage[hidelinks]{hyperref}
+\usepackage{caption}
+
+\setlist[itemize]{leftmargin=1.4em,itemsep=2pt,topsep=3pt}
+\setlist[enumerate]{leftmargin=1.6em,itemsep=2pt,topsep=3pt}
+\renewcommand{\arraystretch}{1.25}
+\newcolumntype{Y}{>{\raggedright\arraybackslash}X}
+\captionsetup{font=small,labelfont=bf}
+\setlength{\parskip}{0.35em}
+\setlength{\headheight}{14pt}
+
+\pagestyle{fancy}
+\fancyhf{}
+\lhead{\small MathRAG · AI 使用说明报告}
+\rhead{\small \thepage}
+\renewcommand{\headrulewidth}{0.4pt}
+
+\title{\vspace{-1.2cm}\textbf{MathRAG 课程项目\\AI 使用说明报告}}
+\author{数据挖掘课程期末项目 \quad 上海交通大学}
+\date{2026 年 12 月 6 日}
+
+\begin{document}
+\maketitle
+\thispagestyle{fancy}
+
+\begin{center}
+\small
+\begin{tabular}{@{}ll@{}}
+\toprule
+项目 & 面向数学语料（MSE）的检索增强问答系统：四路召回 → 29 维 GBDT → 微调 BGE 精排 → 双画像提示词 \\
+代码库 & 本地仓库根目录（下文路径均相对该目录） \\
+核心指标 & nDCG@10（test 2000 查询，单金标，配对 bootstrap 2000 次，seed 42） \\
+最终配置 & 微调 BGE，$K=25$ 部署；$K=40$ 作为增益上界参考 \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+\section{本报告的范围与可核查性}
+
+本报告按课程要求逐条回答九个问题（工具清单、选题论证、创新点交互、技术路线、
+编程调试、未用 AI 的步骤、其他用途、高光时刻、总结反思），并在附录 A 摘录真实
+交互（提示词原文、调用工具、返回内容），附录 B 给出复现命令。
+
+一个前置约定：\textbf{报告中出现的每个数字都对应一个脚本与一个输出文件}，
+读者可以按附录 B 重跑，或直接读取 \path{diagnosis_out/} 与
+\path{experiments/指标总账与消融可用性.md} 中的 JSON。凡是只有定性描述、
+没有可核查数字的地方，本报告会明确标注为“估计”或“未实测”。
+
+\section{在本课程项目中使用了哪些 AI 工具}
+
+项目涉及的 AI 使用可以分成四类，边界划得很清楚：\textbf{对话式智能体参与工程与
+分析，不参与指标计算；本地模型参与排序，但不作为“AI 工具服务”被调用；评估
+环节刻意不引入任何 LLM}。
+
+\begin{table}[htbp]
+\centering
+\caption{AI 工具清单与使用边界}
+\small
+\begin{tabularx}{\textwidth}{@{}p{2.9cm}YYp{3.1cm}@{}}
+\toprule
+类别 & 具体工具 & 使用环节 & 是否进入最终交付物 \\
+\midrule
+对话式智能体 &
+豆包办公模式（Agent 工作区，可调用文件读写、PowerShell、代码检索、
+文档/表格类 Skill） &
+实验编排、脚本编写与排障、图表绘制、结果分析、README 与本文档撰写 &
+间接进入：生成的脚本与图表进入仓库；\\
+\midrule
+预置 Skill &
+PDF 处理 Skill（PyMuPDF 抽取海报正文）、文档与表格类 Skill &
+读取课程材料、整理产物 &
+否，仅作工具使用 \\
+\midrule
+LLM API &
+上海交大模型网关（OpenAI 兼容接口，\texttt{deepseek-chat}） &
+仅作为交互式问答入口 \path{scripts/59_chat_final.py} 的答案生成器 &
+是（Demo 环节的生成器），\textbf{不参与任何指标计算} \\
+\midrule
+本地模型 &
+\texttt{all-MiniLM-L6-v2}（384 维稠密召回）、
+\texttt{BAAI/bge-reranker-base}（微调后作 cross-encoder）、
+\texttt{HistGradientBoosting}（29 维特征融合） &
+检索与排序的全部环节 &
+是，全部存在于仓库与模型目录 \\
+\midrule
+\textbf{未使用} &
+文生图 / 文生视频模型、LLM-as-a-Judge、AI 生成或改写的标注数据 &
+—— &
+—— \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\textbf{为什么把 LLM API 与“系统里的模型”分开报？}因为二者的可复现性完全不同：
+\texttt{deepseek-chat} 的输出不可逐位复现，只影响 Demo 的措辞；而 nDCG 这类指标
+完全由本地模型与固定随机种子决定，与 LLM 无关。这条边界保证了“换一个网关、
+指标不变”。
+
+\section{使用 AI 提供选题候选时，如何论证价值与可行性}
+
+AI 在选题阶段给出的候选方向有四个：(a) 数学语料上的检索重排；(b) 多智能体协作
+检索；(c) 用 LLM-as-a-Judge 评估数据集质量；(d) 概念图/知识图谱增强召回。
+
+我没有按“听起来有意思”排序，而是用四条硬约束逐项筛：
+
+\begin{enumerate}
+\item \textbf{数据可得性}：必须已有公开、可核查的语料与标注。选定 MSE
+（Mathematics Stack Exchange 抽取语料），下采样后 30 万篇文档，dev/test 各
+2000 查询、每题单金标。这条直接淘汰了需要自建标注的 (c)。
+\item \textbf{评测可复现性}：必须能用确定性指标加显著性检验判定“有没有提升”。
+最终采用 nDCG@10 / R@10 / MRR@10，配对 bootstrap 2000 次、seed 42。
+(b) 的多智能体系统难以在课程算力内做“同输入、多条随机路径”的公平对照，
+被淘汰。
+\item \textbf{算力可承受性}：单卡 RTX 4060 Laptop（8.59\,GB 显存）必须能微调
+cross-encoder。\texttt{bge-reranker-base}（201 个权重文件、\texttt{max\_length}=384）
+可以 8\,GB 内微调，(a) 成立。
+\item \textbf{增益空间可测}：动手前要先测出一个“差距”。初测 24 维基线零样本
+nDCG@10 为 \textbf{0.6713}，说明相对满分还有约 33 个点的空间，选题值得做。
+\end{enumerate}
+
+论证的结论不是“AI 推荐了什么”，而是：\textbf{只有同时满足上述四条的方向才进入
+实验}。(d) 被保留为“负结果候选”——值得一试，但预期不保证为正。
+
+\section{如何与 AI 交互提出创新点}
+
+本项目的创新点不是“多加一路召回”，而是\textbf{分层}：先在候选池层用加权融合
+定住召回上限，再在池内做 29 维特征融合，最后用微调 cross-encoder 做精排。
+这个结构是在与 AI 的多轮交互中收敛出来的，关键机制是\textbf{要求 AI 给出可被否证的
+预测}（预期符号与量级），再用实验去打。
+
+\begin{table}[htbp]
+\centering
+\caption{创新点的“预测—实测—裁决”记录（test 2000，K25，同锚点）}
+\footnotesize
+\begin{tabularx}{\textwidth}{@{}Yp{2.6cm}p{3.4cm}Y@{}}
+\toprule
+候选创新点 & AI 的预测 & 实测结果 & 裁决 \\
+\midrule
+概念图作为第四路召回 &
+预期为正，理由是“补语义盲区” &
+@2000 $-$0.0042；@300 $-$0.0049 &
+\textbf{否决}，不进主线 \\
+\midrule
+概念图上的 PPR 三维特征 &
+预期为正 &
+24→27 维 $-$0.0016，区间跨 0 &
+\textbf{否决}（不显著） \\
+\midrule
+池层融合权重上调至概念 1.50 &
+预期为正 &
+池层 nDCG 0.5311，池召回 0.9710 &
+采纳（最终 \texttt{POOL\_WEIGHTS=0.10/0.30/1.50}） \\
+\midrule
+池内接 29 维 GBDT（新增 5 维：MiniLM 2 维 + 文档图 3 维） &
+预期小幅正 &
+0.8444 → 0.8493（零样本）；0.8988 → \textbf{0.9054}（微调） &
+采纳 \\
+\midrule
+微调 \texttt{bge-reranker-base} 一个 epoch &
+预期提升有限 &
+0.8493 → \textbf{0.9054}，$+0.0561$ &
+采纳，成为最终精排层 \\
+\midrule
+把 $K$ 从 25 扩到 40 &
+\textbf{预期已饱和}，理由是“K25 是拐点” &
+微调臂 0.9054 → \textbf{0.9205}，$+0.0151$，CI $[+0.0098,+0.0208]$ 显著 &
+\textbf{预测错误}，改写结论 \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+这张表本身就是创新点的证据链：六个候选里三个被否决，其中包含我自己最初看好的
+“加通道”路线。与 AI 交互时我要求它同时给出“如果预测错了，最可能的原因是什么”，
+事后证明最后一行正是被这个追问救回来的（详见 \S\ref{sec:highlight}）。
+
+\section{技术路线设计：向 AI 求证具体代码库与框架}
+
+技术路线确定后，我把选型问题拆成“具体库 + 具体约束”问 AI，而不是问“RAG 怎么做”。
+实际提的问题形式是：“在 8\,GB 显存、30 万篇语料、需要逐特征消融的条件下，
+BM25 / 稠密 / cross-encoder / 特征融合分别该用哪个库，代价是什么？”AI 返回的
+候选与我的验证如下。
+
+\begin{table}[htbp]
+\centering
+\caption{库与框架选型：AI 候选与实测裁决}
+\footnotesize
+\begin{tabularx}{\textwidth}{@{}p{2.4cm}YY@{}}
+\toprule
+环节 & 采 用 & 采纳/否决理由（均有实测支撑） \\
+\midrule
+稀疏召回 & BM25（\path{index/bm25.pkl}，111\,MB） &
+索引已在盘上，换实现收益不明；BM25 在本语料明显失效（见 \S\ref{sec:highlight}
+第 2 例，同一题排第 3068 名），但正因如此才需要它作对照臂 \\
+\midrule
+稠密召回 & \texttt{sentence-transformers} 的
+\texttt{all-MiniLM-L6-v2}（384 维，索引 460\,MB） &
+CPU 可跑、索引体积可接受；同时它还能给池内提供 2 维“名次倒数/是否进前 100”
+特征，一模型两用 \\
+\midrule
+精排 & \texttt{BAAI/bge-reranker-base}（\texttt{max\_length}=384） &
+8\,GB 显存可微调；单卡实测打分吞吐 200 对/s（换 cu126 后，见 \S6 第 2 条） \\
+\midrule
+特征融合 & \texttt{sklearn} 的 \texttt{HistGradientBoosting} &
+原生支持类别特征、无需 one-hot；\texttt{max\_iter}=150、\texttt{lr}=0.06、
+负采样 300、\texttt{seed}=42，10 分钟内可完成一次 2000 查询的训练+评测 \\
+\midrule
+\textbf{否决} & FAISS / LangChain / LlamaIndex &
+FAISS：已有 1.45\,GB 索引，换库的收益无法在指标上体现；
+LangChain/LlamaIndex：抽象层会遮住“池层权重”与“逐特征增删”，与本项目
+要做消融的目标直接冲突 \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+选型的判据只有三条：\textbf{能否做逐特征消融、能否在 8\,GB 内复现、换掉它指标会不会动}。
+第三条尤其重要——它把“框架偏好”变成了可检验的命题。
+
+\section{使用 AI 辅助编程时的调试与验证}
+
+这一节是 AI 参与最密集的部分，也是我要求最严的部分。验收标准统一为：
+\textbf{每个修复都必须给出“故障复现命令 + 修复后同命令的输出对照”，不接受
+“看起来好了”}。
+
+\begin{table}[htbp]
+\centering
+\caption{六个真实故障：现象、根因、处理与验证}
+\footnotesize
+\begin{tabularx}{\textwidth}{@{}p{3.2cm}p{3.0cm}YY@{}}
+\toprule
+现象/报错 & 根因 & 处理 & 验证方式 \\
+\midrule
+导入 torch 与 sklearn 同时触发
+\texttt{OMP: Error \#15} &
+OpenMP 运行库重复加载（conda 与 pip 各带一份） &
+设 \texttt{KMP\_DUPLICATE\_LIB\_OK=TRUE} &
+同一脚本在设置前后各跑一次，报错消失 \\
+\midrule
+BGE 打分 7.5 对/s，一轮 6 臂要数小时 &
+装的是 \texttt{torch 2.12.0+cpu}，8\,GB 显卡闲置 &
+换 \texttt{torch 2.9.1+cu126} &
+同一批 2000 对打分计时：7.5 → \textbf{200 对/s} \\
+\midrule
+加载盘上模型报
+\texttt{InconsistentVersionWarning} &
+模型由 \texttt{sklearn 1.8.0} 存、环境是 \texttt{1.7.2} &
+记录版本差异，锁定环境不再升级 &
+警告可复现，且预测结果与 \texttt{agg.json} 一致 \\
+\midrule
+\path{scripts/08_rag.py} 直接
+\texttt{RuntimeError: 重排模型特征与当前代码不一致} &
+盘上 \texttt{rerank\_model.pkl} 是 \textbf{21 维}，\path{mathrag/rerank.py}
+的 \texttt{FEATURES} 是 \textbf{24 维} &
+短期加 \texttt{--no-rerank} 绕过；正解是用
+\path{scripts/11_rerank.py} 按 24 维重训 &
+两条件分别复现：加 flag 正常、不加必报错 \\
+\midrule
+消融图大标题与灰色副标题重叠 &
+副标题用 \texttt{transform=ax.transAxes, y=1.01}，而 title 的 pad 只有 12--14\,pt &
+新增统一辅助函数 \texttt{head()}，改用
+\texttt{xycoords="axes fraction"} + \texttt{offset points} &
+读图接口报错无法目检，改为量测文字包围盒：五图间距
+\textbf{26.1--30.3\,px}（约 9\,pt） \\
+\midrule
+Demo 换一句同义改写后，金标掉出 top-5 &
+自由提问时 \texttt{--tags} 为空，标签族特征全零；改写句又改变了 BM25 分布 &
+Demo 改走 \texttt{--qid}（自动取数据集 tags） &
+同一改写句两条件对照：\texttt{--tags ""} 时金标消失、首位变无关文档；
+补 tags 后回到第 1 位 \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+这张表能看出 AI 参与的真实形态：\textbf{它负责提出假设与定位方向，我负责构造对照实验}。
+其中第 5 行是一个特例——本机读图接口持续报错，无法用眼睛确认图是否重叠，于是改成
+“量测文字包围盒坐标”这种可数值化的验证，而不是反复重画碰运气。
+
+\section{哪些步骤没有使用 AI，为什么}
+
+以下五处我明确没有让 AI 决定，原因是它们属于“评价标准本身”，交给 AI 会形成自我
+确认循环。
+
+\begin{enumerate}
+\item \textbf{数据划分与金标}：直接使用 MSE 官方 dev/test，未让 AI 生成、改写或
+“补全”任何标签。若让模型参与造标注，后面的指标就失去意义。
+\item \textbf{指标与显著性方法}：nDCG@10、配对 bootstrap 2000 次、seed 42 由人确定。
+AI 只在实现层面写代码，不参与“用什么指标算赢”。
+\item \textbf{结论签发}：AI 曾把 $K=25$ 写成“拐点/最优”并被我一度采纳写进实验文档，
+是人工复核 K 比值时发现“扩 K 的收益全部来自候选池上限抬高”才推翻的（见
+\S\ref{sec:highlight}）。这类判断必须由人签发。
+\item \textbf{实验预算与取舍}：是否继续投入 $K>40$、是否重跑 ProofWiki 子集，
+由人按时间成本决定。
+\item \textbf{学术表述与引用边界}：海报与被引文献的措辞、不能声称的结论
+（例如“当前最优”），由人把关。
+\end{enumerate}
+
+\section{其他 AI 用途：数据筛选、结果分析与评估器}
+
+\subsection{数据收集与筛选}
+
+语料不是 AI 生成的，而是公开语料的规则化下采样：\textbf{从 2\,146\,413 行随机
+下采样至 300\,000 篇}，未去重（同标题占 \textbf{13.30\%}），这一口径已写入
+README 的“踩坑”清单，避免有人把重复文档当成新信息。AI 在此的角色是写脚本与
+核对统计口径，不是造数据。
+
+检索结果侧的“筛选”用得更重：\path{scripts/10_demo.py} 的
+\texttt{--auto 8 --scan 400} 会扫 400 条查询，按“BM25 名次 $-$ 概念名次”的 gap
+排序，自动挑出“稀疏检索失效、概念通道有效”的查询。实测最大 gap 达 \textbf{3817}
+（BM25 第 3819 名，概念第 2 名）。这一步省掉了人工翻 2000 条查询。
+
+\subsection{结果分析与评估}
+
+分析环节全部落在可复算的产物上：特征消融 12 变体（\path{feature_ablation_29_nw.json}）、
+$K$ 档六臂（\path{bge2000*/agg_k40.json}）、配对 CI（\path{scripts/59_k_ci.py}）、
+单特征 AUC 诊断。一个具体例子：画像注入重排的 5 维特征里，\texttt{p\_seen} 的
+AUC 只有 \textbf{0.4998}（等价于随机），由此判定它是“结构性失效”而非“信号弱”，
+而不是笼统地说“画像没用”。
+
+\subsection{是否把大模型当作评估指标（LLM-as-a-Judge）}
+
+\textbf{未使用}，三条理由：
+
+\begin{itemize}
+\item 本项目指标（nDCG@10 等）是确定性的，可逐位复现；引入 LLM judge 会把可复现
+的东西变成不可复现。
+\item judge 与被评系统同源（同一网关的 \texttt{deepseek-chat}），存在同源偏好，
+判定会偏向自己熟悉的表述风格。
+\item 成本不可控：2000 查询 $\times$ 6 臂 $\times$ 5 篇文档的评审量，在课程预算内
+无法稳定完成。
+\end{itemize}
+
+替代方案是人工抽检 30 条（观察“答案是否被资料支撑、是否给出条件与反例”），
+结论只用于定性描述，不进入指标表。
+
+\section{高光时刻}\label{sec:highlight}
+
+\subsection*{例 1：推翻“$K=25$ 是最优”这个错误结论}
+
+\textbf{要解决的问题}：$K$ 扫描（$K\in\{10,15,20,25,30,40\}$）最初的结论是“$K=25$
+是拐点，再大无收益”，这句话已经写进实验文档，也影响了部署默认值。
+
+\textbf{用了什么 AI 技术}：让 AI 先做“收益来源分解”——把 nDCG 与“候选池理论上限”
+的比值算出来，判断提升是来自精排变好，还是来自池子变大。
+
+\textbf{怎么解决的}：分解后发现，微调臂的 nDCG/上限比值在 $K=20$ 是 0.9705、
+$K=40$ 是 0.9699（几乎不动），而绝对 nDCG 从 0.9054 单调升到 \textbf{0.9205}
+（$+0.0151$，CI $[+0.0098,+0.0208]$，显著）；零样本臂才是真饱和
+（比值 0.9173 → 0.8945）。于是结论改写为“\textbf{扩 $K$ 的收益全部来自候选池
+上限抬高，精排效率没变}”，并把 $K=40$ 记为增益上界、$K=25$ 记为部署点
+（算力 1.6 倍换 $+0.0151$）。
+
+为了拿到这个数，AI 写了 \path{scripts/58_k40_extend.py}：复用已有 top-25 分片，
+只补算第 26--40 名（每臂 3 万对，约 3 分钟），避免重算全部 40 名
+（省掉 $25/40=62.5\%$ 的打分）。这是“AI 把一次全量重跑压成一次增量补算”的
+典型收益。
+
+\subsection*{例 2：概念图作为第四路召回——被自己的消融否决}
+
+\textbf{问题}：想用概念图补 BM25 的语义盲区。
+
+\textbf{AI 的作用}：建议先做“单通道消融”而不是直接接进主线，并给出预测“应为正”。
+
+\textbf{结果}：@2000 为 $-$0.0042、@300 为 $-$0.0049，方向与预测相反，
+\textbf{否决进主线}，只保留概念通道作为池内的一路加权来源。这条负结果现在写在
+\path{experiments/指标总账与消融可用性.md} 里，而不是被删掉。
+
+\subsection*{例 3：画像注入重排——负结果与三条机制解释}
+
+\textbf{问题}：把 DualProfile（兴趣 + 教学双画像）当作重排特征，能不能提升？
+
+\textbf{做法}：按 split 重建 60 个合成用户，每条查询只用该用户\textbf{时间更早}
+的事件建半衰期 30 天的质心，得到 5 维特征（余弦、名次倒数、标签重合、是否已读、
+相对余弦），dev 覆盖 714 / test 729（约 \textbf{36\%}），只在覆盖子集上训练评估。
+
+\textbf{结果}：base 0.8121 → 0.8049，$-$0.0072，CI $[-0.0160,+0.0014]$，
+\textbf{不显著为负}。单特征 AUC：标签重合 0.7349、余弦 0.509、已读 0.4998。
+
+\textbf{AI 给的三条解释}（都可由数据检验，不是托词）：条件错配（画像是长期兴趣、
+重排要的是当前匹配，条件独立下无增量信息）；标签特征与既有 tag 族共线；
+“已读”特征结构性失效（历史金标几乎不进当前候选池，AUC 0.4998 即证据）。
+
+\subsection*{例 4：无法目检时，把“图好不好看”变成“坐标对不对”}
+
+\textbf{问题}：五张消融图的大标题与副标题重叠，但本机读图接口持续报错，
+没法用眼睛确认修没修好。
+
+\textbf{做法}：不再反复重画，改为量测\textbf{标题与副标题文字包围盒的实际间距}，
+并定位根因（副标题用 \texttt{transform=ax.transAxes, y=1.01}，而 title 的 pad
+只有 12--14\,pt）。统一改成 \texttt{head()} 辅助函数（\texttt{offset points}
+定位、\texttt{va="bottom"}），五图实测间距 26.1--30.3\,px（约 9\,pt），
+第 5 张双面板图另用图级 \texttt{suptitle}，间距 26.5\,px。
+
+\subsection*{例 5：Demo 选题从“凭感觉”变成“按数据挑”}
+
+\textbf{问题}：录 Demo 时该问哪几题，才能一眼看出系统比 BM25 强。
+
+\textbf{做法}：先跑 \texttt{--auto 8 --scan 400} 拿候选，再逐条用最终链路
+（29 维 GBDT + 微调 BGE）核对金标名次。结论题是
+“$1/(n+1)$ 为什么发散”：\textbf{BM25 第 3068 名、概念通道第 1 名、BGE 第 1 名}，
+一句话就能讲清“3068 → 1”。
+
+\textbf{附带发现}：同一句同义改写在 \texttt{--tags} 为空时，金标直接掉出 top-5；
+补上数据集 tags 后回到第 1。这条教训直接改变了 Demo 的录制方案（改走
+\texttt{--qid}）。
+
+\section{对 AI 使用的总结与反思}
+
+\textbf{它真正省下的是什么。}不是“少写代码”，而是把\textbf{单次实验的周转}压缩：
+一次 2000 查询的端到端评测从“改代码—重跑几小时—看结果”压到“改一处—3 分钟增量—看
+JSON”。本项目的 13 条负结果（概念图第四路、PPR 三维、社区门控、社区画像 4 维、
+难负例挖掘、假负例标正、通道级 RRF、配额制、GBDT×BGE 融合、画像注入重排、
+稀疏权重 0.7 等）能在同一轮里被系统性否决，靠的就是这个周转速度。
+
+\textbf{它的失效模式也很清楚。}第一，会给出“自洽但错误”的结论——$K=25$ 拐点
+就是典型：推理链条完整、数字来自真实 JSON，结论却是错的，因为漏了“分母在变”这个
+控制。第二，倾向过度设计：多智能体协作、社区门控、配额制这些“听起来高级”的方案，
+在本数据上全部为负。第三，环境层面的建议容易过时：\texttt{torch 2.12.0+cpu} 这类
+“能装上”的组合，性能上错了一个数量级。
+
+\textbf{所以我最后固化了四条规约}，也是我认为这份报告最值得保留的部分：
+
+\begin{enumerate}
+\item 任何结论必须附“可复现命令 + 输出文件路径 + 置信区间”，缺一不写进文档。
+\item 每引入一个模块，先做\textbf{单模块消融}；符号与预测不符即否决，不进入主线。
+\item 负结果与正结果同样入库，并且保留“为什么否决”的一句话理由。
+\item AI 负责生成候选、写代码、解释现象；\textbf{结论由人签发}，尤其是涉及
+“最优/饱和/拐点”这类判断。
+\end{enumerate}
+
+一句话概括：\textbf{AI 把实验的“次数”放大了，但没有放大判断力；判断力仍然要由
+人来承担，而承担判断力的前提，是每个数字都能被重跑出来。}
+
+\appendix
+
+\section{交互记录摘录（提示词、调用工具、返回内容）}
+
+以下五条摘录来自真实会话，提示词为原文，返回内容为关键行摘录，产物均可在仓库中
+找到。
+
+\subsection*{A.1 图表标题重叠}
+
+\textbf{提示词}：“特征消融的图大标题和灰色的字重叠了，同样的问题池融合权重也有”。
+
+\textbf{调用工具}：文件检索（定位 \path{scripts/57_ablation_charts.py}）、
+PowerShell 执行 Python 脚本、读取生成图的尺寸信息。
+
+\textbf{返回关键内容}：根因是副标题 \texttt{transform=ax.transAxes, y=1.01\sim1.02}
+与 \texttt{title} 的 pad（12--14\,pt）冲突；改为新增 \texttt{head(ax, main, sub,
+size, pad=26, gap=6)}，用 \texttt{annotate(..., xycoords="axes fraction",
+xytext=(0,gap), textcoords="offset points", va="bottom")} 统一控制；随后量测
+文字包围盒，五图间距 26.1--30.3\,px。
+
+\textbf{落地产物}：\path{figs/ablation/1_架构组件递进.png} 至
+\path{5_K档扫描.png}（300\,dpi、白底、Microsoft YaHei）。
+
+\subsection*{A.2 画像注入重排}
+
+\textbf{提示词}：“将这个用户画像注入到重拍过程试一下”（指重排）。
+
+\textbf{调用工具}：读 \path{mathrag/user_profile.py}、\path{mathrag/user_store.py}；
+新写 \path{scripts/60_profile_rerank.py}；PowerShell 执行。
+
+\textbf{返回关键内容}：60 个合成用户、半衰期 30 天、dev 覆盖 714 / test 覆盖 729；
+5 维特征；base29(covered) 0.8121 → 0.8049（$-$0.0072，
+CI $[-0.0160,+0.0014]$，不显著）；单特征 AUC 0.7349 / 0.509 / 0.4998。
+
+\textbf{落地产物}：\path{diagnosis_out/pool_ablation/profile_rerank.json}；
+结论追加进 \path{experiments/指标总账与消融可用性.md} \S4.4。
+
+\subsection*{A.3 Demo 选题}
+
+\textbf{提示词}：“结合咱俩的聊天记录以及这个要求生成一下这个 latexAI 使用说明”
+之前的相关请求：“结合数据集给出最推荐问的交互问题，因为我们要录 demo 视频”。
+
+\textbf{调用工具}：\path{scripts/10_demo.py --auto 8 --scan 400}；读
+\path{data/processed/mse/queries_test.parquet}；逐条跑最终链路核对名次。
+
+\textbf{返回关键内容}：8 条候选（qid、BM25 名次、概念名次、hybrid 名次、gap），
+最大 gap 3817；进一步核对出 q0002006（BM25 3068 → 概念 1 → BGE 1）、
+q0000033（GBDT 22 → BGE 1）等三条可录题，并实测发现 \texttt{--tags} 缺省会让
+金标掉出 top-5。
+
+\textbf{落地产物}：Demo 题目清单与录制方案（会话内交付，未入仓库）。
+
+\subsection*{A.4 项目运行分析与 README 重写}
+
+\textbf{提示词}：“现在详细分析一下该项目怎么运行，然后修改一下 readme”。
+
+\textbf{调用工具}：读 \path{README.md}、\path{configs/default.yaml}、
+\path{mathrag/final_retrieval.py}、各 \path{scripts/} 入口；实测环境版本
+（Python 3.13.9、torch 2.9.1+cu126、sklearn 1.7.2、numpy 2.3.5）。
+
+\textbf{返回关键内容}：确认最终配置\textbf{硬编码}在 \path{mathrag/final_retrieval.py}
+而非 yaml；\texttt{08\_rag.py} 不加 \texttt{--no-rerank} 必报 21 维 vs 24 维；
+冷启动 81\,s、单问约 6\,s。
+
+\textbf{落地产物}：\path{README.md}（10 节：架构与主结果、状态表、环境、体积、
+快速开始、复现链、指标速查、目录、10 条踩坑、历史口径）。
+
+\subsection*{A.5 查询注册用户画像}
+
+\textbf{提示词}：“如何查询注册用户的画像”。
+
+\textbf{调用工具}：\texttt{sqlite3}（\texttt{json\_extract}）、新写
+\path{diagnosis_out/_profile_dump.py}、读 \path{mathrag/user_profile.py}。
+
+\textbf{返回关键内容}：三个用户的 payload 结构与事件计数；单条 SQL 的实际返回：
+
+\begin{center}
+\footnotesize
+\texttt{u\_calc|["分部积分"]|18|hybrid；\ u\_analysis|["一致可积性"]|22|hybrid；\ u\_cold|[]|0|cold\_bio}
+\end{center}
+
+并测出 \path{render(max_tokens=250)} 的实际长度 391 / 383 / 171 字符，
+指出冷启动用户（\texttt{cold\_bio}）的画像几乎没有信息量。
+
+\textbf{落地产物}：\path{diagnosis_out/_profile_dump.py}（临时脚本，可复用于验收）。
+
+\section{复现命令（Windows / PowerShell）}
+
+\begin{verbatim}
+Set-Location <仓库根>
+$env:KMP_DUPLICATE_LIB_OK='TRUE'; $env:OMP_NUM_THREADS='6'
+$env:HF_ENDPOINT='https://hf-mirror.com'
+
+# 1) 五张消融图
+& 'E:\Anaconda\python.exe' scripts\57_ablation_charts.py
+
+# 2) K20-40 扩展（只补 26-40 名）与配对 CI
+& 'E:\Anaconda\python.exe' scripts\58_k40_extend.py --arm nw_ft `
+    --dev-cache diagnosis_out/cache/nw_dev_f26_minilm_g.joblib `
+    --test-cache diagnosis_out/cache/nw_test_f26_minilm_g.joblib `
+    --model artifacts/final_29d_gbdt.pkl --tag nw_ft
+& 'E:\Anaconda\python.exe' scripts\59_k_ci.py --arm nw_ft `
+    --dev-cache ... --test-cache ...
+
+# 3) 画像注入重排（负结果）
+& 'E:\Anaconda\python.exe' scripts\60_profile_rerank.py
+
+# 4) 用户画像 dump / 增量刷新判断
+& 'E:\Anaconda\python.exe' diagnosis_out\_profile_dump.py
+& 'E:\Anaconda\python.exe' scripts\63_profile_refresh.py --all --dry-run
+
+# 5) 端到端问答（Demo）
+& 'E:\Anaconda\python.exe' scripts\59_chat_final.py --qid q0002006 `
+    --user-id u_analysis --no-onboarding
+# 只看检索与提示词、不调 LLM：
+& 'E:\Anaconda\python.exe' scripts\59_chat_final.py --qid q0002308 `
+    --user-id u_analysis --dry-run --no-bge --no-log-events --no-onboarding
+\end{verbatim}
+
+\section{产物索引}
+
+\begin{table}[htbp]
+\centering
+\caption{与 AI 使用直接相关的产物}
+\footnotesize
+\begin{tabularx}{\textwidth}{@{}p{6.4cm}Y@{}}
+\toprule
+路径 & 说明 \\
+\midrule
+\path{figs/ablation/1_架构组件递进.png} -- \path{5_K档扫描.png} &
+五张消融图，由 \path{scripts/57_ablation_charts.py} 生成 \\
+\path{diagnosis_out/bge2000*/agg_k40.json} &
+六臂在 $K=40$ 的指标与配对 CI \\
+\path{diagnosis_out/pool_ablation/profile_rerank.json} &
+画像注入重排的覆盖子集指标、单特征 AUC \\
+\path{experiments/指标总账与消融可用性.md} &
+正负结果总账（含“为什么否决”的一句话理由） \\
+\path{artifacts/final_29d_gbdt.pkl} &
+29 维 GBDT（588\,400\,B），test nDCG@10 0.7900 \\
+\path{diagnosis_out/models/bge_ft_mse/} &
+微调后的 cross-encoder（201 个权重文件） \\
+\path{data/profiles/profiles.sqlite} &
+用户画像三表（users / events / profiles） \\
+\path{README.md} &
+运行方式、环境约束、10 条踩坑 \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\end{document}

@@ -1,0 +1,105 @@
+// mathrag 系统架构图（当前状态，2026-11-13）
+// 数据挖掘大作业：数学概念索引 + 检索 + 重排 + RAG
+// 渲染: dot -Tsvg architecture.dot -o architecture.svg   (或 viz.js)
+// 证据来源: D:/study/数据挖掘/open 下的代码与 results/ 实验输出（本会话实现并运行）
+digraph mathrag {
+    rankdir=TB;
+    graph [
+        fontname="Microsoft YaHei", fontsize=16, label="mathrag 系统架构：离线索引构建 → 在线检索重排 → RAG 生成",
+        labelloc=t, pad=0.3, nodesep=0.35, ranksep=0.5,
+        compound=true, newrank=true
+    ];
+    node  [fontname="Microsoft YaHei", fontsize=11, style="rounded,filled", shape=box, margin="0.14,0.08"];
+    edge  [fontname="Microsoft YaHei", fontsize=9, color="#555555", arrowsize=0.7];
+
+    // ---------------- 数据产物（文件夹样式） ----------------
+    node [shape=folder, fillcolor="#E8F0FE", color="#5B8DEF"];
+    raw     [label="MSE 原始数据\ntrain/val/test parquet\n(标题·问题·答案·标签·accepted)"];
+    docs    [label="docs.parquet\n300,000 答案文档"];
+    queries [label="queries_test/dev.parquet\n各 2,000 条查询\n金标 = accepted 答案"];
+    c_pq    [label="concepts.parquet\n97.2 万 文档-概念对\nP=0.823 / R=0.796 / F1=0.809"];
+    g_pq    [label="graph.pkl / neighbors.json\n500 节点 · 5974 边 · 8 社区\n模块度 0.532"];
+    bm25    [label="BM25 索引\n71,439 词\n(公式切成 fml token)"];
+    dense   [label="稠密索引\nTF-IDF+SVD 256 维\n(调参后权重 = 0)"];
+    cidx    [label="概念倒排\n500 概念 · IDF 加权"];
+    dev_q   [label="dev 2,000 条查询\n调融合权重 · 训练重排模型"];
+    gold_q  [label="评测金标\naccepted 答案"];
+    pw      [label="ProofWikiQA 外部基准\n15,763 文档 · 人工 qrels\nBM25 nDCG@10=0.4390"];
+
+    // ---------------- 处理过程 ----------------
+    node [shape=box, fillcolor="#FFF7E6", color="#E8A33D"];
+    prep    [label="02_prepare\n清洗 · 去重 · 截断 · 抽样"];
+    conc    [label="03_concepts\n500 概念词表 + 抽取\n(标签 + 正文短语匹配)"];
+    graph_p [label="04_graph\nPMI 共现图 + Louvain 社区发现"];
+    idx     [label="05_index\n建三套索引"];
+    qext    [label="查询概念抽取\n(标签权重 1.0 / 正文 0.6)"];
+    recall  [label="三路召回\nBM25 / 稠密 / 概念\n各取 top-4000"];
+    pool    [label="并集候选池\n按各路上最大归一化分数\n截断 1500 · pool_recall 0.853"];
+    feats   [label="特征抽取 17 维\n三路排名/分数 · 融合排名/分数\n标签重合 · 公式 token 重合 · 长度"];
+    gbdt    [label="GBDT 重排 (LTR)\ndev 训练 · 负采样 300/查询\n正例加权 · dev 内切分挑超参"];
+    topk    [label="top-10 答案"];
+    ctx     [label="08_rag 上下文拼装\ntop-5 编号资料 · 6000 字符"];
+    cite    [label="引用支撑检查\n词重叠启发式 + 人工抽检"];
+
+    // ---------------- 外部系统 / 结果 ----------------
+    node [shape=box, fillcolor="#E6F4EA", color="#34A853"];
+    llm     [label="LLM（外部）\nmodels.sjtu.edu.cn\nmodel: deepseek-chat"];
+    node [shape=box, fillcolor="#FCE8E6", color="#D93025"];
+    result  [label="检索主结果 (test 2,000)\nnDCG@10 = 0.5522\nRecall@10 = 0.6555\nRecall@100 = 0.8025\nMRR@10 = 0.5194", penwidth=2];
+    metrics [label="评测\nnDCG@10 / R@10 / R@100 / MRR@10\nbootstrap CI · natural/symbolic 分层 · 配对检验"];
+
+    // ---------------- 负结果（灰色虚线） ----------------
+    node [shape=box, fillcolor="#F1F3F4", color="#9AA0A6", style="rounded,dashed,filled"];
+    gexp    [label="图扩展 ✗\n沿社区邻居扩展概念\n消融：全部设置显著为负"];
+    dense_n [label="稠密通道弱\nLSA 表达力不足\n权重被调到 0（已记入局限）"];
+
+    // ---------------- 聚类 ----------------
+    subgraph cluster_offline {
+        label="离线：索引构建（01-05）"; fontname="Microsoft YaHei"; fontsize=13;
+        style="rounded,dashed"; color="#5B8DEF"; fillcolor="#F8FBFF";
+        raw; prep; docs; queries; conc; c_pq; graph_p; g_pq; idx; bm25; dense; cidx;
+    }
+    subgraph cluster_online {
+        label="在线：检索与重排（06/11）"; fontname="Microsoft YaHei"; fontsize=13;
+        style="rounded,dashed"; color="#E8A33D"; fillcolor="#FFFDF5";
+        qext; recall; pool; feats; gbdt; topk; gexp;
+    }
+    subgraph cluster_rag {
+        label="RAG 生成（08）"; fontname="Microsoft YaHei"; fontsize=13;
+        style="rounded,dashed"; color="#34A853"; fillcolor="#F6FDF7";
+        ctx; llm; cite;
+    }
+    subgraph cluster_eval {
+        label="评测与调参（06/07/09）"; fontname="Microsoft YaHei"; fontsize=13;
+        style="rounded,dashed"; color="#D93025"; fillcolor="#FFF8F8";
+        metrics; result; dev_q; gold_q; pw; dense_n;
+    }
+
+    // ---------------- 边 ----------------
+    raw  -> prep -> docs;
+    prep -> queries;
+    docs -> conc -> c_pq -> graph_p -> g_pq;
+    docs -> idx; c_pq -> idx;
+    idx -> {bm25, dense, cidx} [minlen=1];
+
+    queries -> qext [lhead=cluster_online, label="查询(标题+正文+标签)", style=dashed];
+    qext -> recall;
+    bm25  -> recall [style=dashed, color="#5B8DEF", label="BM25"];
+    dense -> recall [style=dashed, color="#5B8DEF", label="稠密"];
+    cidx  -> recall [style=dashed, color="#5B8DEF", label="概念"];
+    g_pq  -> gexp  [style=dashed, color="#9AA0A6", label="邻居+社区"];
+    gexp  -> recall [style=dashed, color="#9AA0A6", label="扩展概念权重（弃用）"];
+    recall -> pool -> feats -> gbdt -> topk;
+
+    topk -> metrics [color="#D93025"];
+    gold_q -> metrics [color="#D93025", label="金标"];
+    dev_q -> gbdt [style=dashed, color="#D93025", label="训练"];
+    dev_q -> metrics [style=dotted, color="#D93025", label="调参"];
+    metrics -> result [color="#D93025"];
+    pw -> metrics [style=dashed, color="#D93025", label="外部严格评测"];
+    dense_n -> dense [style=dashed, color="#9AA0A6", dir=back];
+
+    topk -> ctx [color="#34A853"];
+    ctx -> llm [color="#34A853"];
+    llm -> cite [color="#34A853"];
+}

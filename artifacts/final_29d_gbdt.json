@@ -1,0 +1,12 @@
+{
+ "features": 29,
+ "dev_ndcg10": 0.8727234405911586,
+ "test_ndcg10": 0.7900014589917702,
+ "test_top25_cover": 0.933,
+ "pool_weights": {
+  "bm25": 0.1,
+  "dense": 0.3,
+  "concept": 1.5
+ },
+ "w_minilm": 2.0
+}

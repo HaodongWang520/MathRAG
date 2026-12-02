@@ -1,0 +1,17 @@
+# 必需依赖
+pandas>=2.0
+pyarrow>=14.0
+numpy>=1.24
+scipy>=1.10
+scikit-learn>=1.3
+joblib>=1.3
+networkx>=3.0
+tqdm>=4.66
+PyYAML>=6.0
+requests>=2.31
+
+# 可选：dense.backend=sbert 时需要（会连带安装 torch，体积较大）
+# sentence-transformers>=2.6
+
+# 可选：08_rag.py 调用大模型时需要
+# openai>=1.30

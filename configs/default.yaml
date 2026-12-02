@@ -1,0 +1,109 @@
+seed: 42
+
+paths:
+  raw: data/raw
+  processed: data/processed
+  results: results
+  logs: logs
+  profiles: data/profiles          # user_id / 交互事件 / 双画像快照（SQLite）
+
+dataset:
+  # mse（主实验，带 tags 与 accepted 标记）| proofwiki（外部严格评测，带人工 qrels）
+  name: mse
+
+  mse:
+    dir: mse
+    splits: [train, val, test]
+    query_split: test
+    dev_split: val
+    # 列名候选，按顺序取第一个存在的
+    columns:
+      title: [title]
+      question: [question_body, question]
+      answer: [answer_body, answer]
+      tags: [tags]
+      accepted: [accepted, is_accepted]
+    doc_field: answer        # answer | question | both
+    include_title: false     # 标题不拼进正文：查询里也有标题，拼进去会让 BM25 靠字面重合虚高
+    max_docs: 300000         # 建索引的文档上限（300k：语料翻倍，检索更难也更真实）
+    max_query: 2000          # test 查询上限（保持不变，和之前的结果可比）
+    max_dev_query: 2000      # val 查询上限（训练重排模型 + 调融合权重用）
+    min_chars: 60
+    max_chars: 4000
+
+  proofwiki:
+    dir: proofwiki
+    max_query: 1000
+    max_chars: 4000
+
+concepts:
+  min_tag_count: 15          # 出现少于这个文档数的标签不进词表
+  max_concepts: 500
+  text_confidence: 0.6       # 正文匹配到的概念置信度（标签命中为 1.0）
+
+graph:
+  min_cooccur: 5
+  top_k: 20
+  pmi_smooth: 1.0
+  max_concepts_per_doc: 10
+
+index:
+  bm25:
+    k1: 1.2
+    b: 0.75
+    max_features: 200000
+    min_df: 3
+  dense:
+    backend: sparse          # tfidf（LSA-SVD）| sparse（纯稀疏 TF-IDF）| minilm | sbert
+    dim: 256
+    model: sentence-transformers/all-MiniLM-L6-v2
+    batch_size: 64
+    max_features: 200000
+    min_df: 3
+
+retrieve:
+  depth: 4000                # 每路召回的候选深度（深召回保证金标进池，重排负责排序）
+  bm25_file: bm25.pkl        # bm25.pkl=原模式；bm25_question.pkl=question+answer 融合模式（scripts/21_build_question.py 生成）
+  ks: [10, 100]
+  fusion: weighted           # weighted | rrf
+  rrf_k: 60
+  weights:                   # 加权融合的初始权重，--tune 会在 dev 上重调
+    bm25: 0.5
+    dense: 0.3
+    concept: 1.0
+  tuned_weights_file: ""     # 空字符串=不读 results/tuned_weights.json，直接用上面的 weights
+  graph_expand:
+    hops: 1
+    budget: 0.1              # 邻居概念总权重占原查询概念总权重的比例
+    top_neighbors: 5
+    same_community: true     # 只沿同一 Louvain 社区扩展
+
+rerank:
+  pool: 1500                 # 重排候选池大小：三路召回并集
+  pool_mode: rrf             # rrf | max（max = 旧的 max 归一化分数截断）
+  pool_rrf_k: 60
+  pool_rrf_weights:
+    bm25: 0.5
+    dense: 0.3
+    concept: 1.0
+  neg_per_query: 300         # 训练时每条查询采样的负例数（正例全保留并按其加权）
+
+rag:
+  base_url: https://models.sjtu.edu.cn/api/v1   # 上海交大模型网关（OpenAI 兼容）
+  model: deepseek-chat        # 网关可用: qwen / deepseek-chat / deepseek-reasoner / qwen3.8-27b
+  api_key_env: DEEPSEEK_API_KEY
+  top_n: 5
+  max_context_chars: 6000
+  temperature: 0.2
+  max_queries: 50
+  prompt_version: v3               # v3 = 三档应答协议 + 双画像注入（mathrag/prompts.py）
+  profile:                         # 双画像：SQLite 持久化快照 + user message 注入
+    enabled: true
+    max_tokens: 250                # 画像段预算（150–250 token；兴趣 + 教学）
+  cascade:                    # 级联精排：GBDT 粗排前 top_in → BGE cross-encoder → top_n
+    enabled: false            # CPU 上每条查询约 (top_in)/4.8 秒，默认关闭
+    model: BAAI/bge-reranker-base
+    top_in: 25                # K 扫描拐点：K>25 无显著收益，见 experiments/级联重排架构.md
+    max_length: 384
+    batch: 8
+    threads: 0                # 0 表示用 torch 默认线程数
